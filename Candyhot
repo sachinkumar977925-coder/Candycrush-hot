@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Match-3 Demo (Candy-like)</title>
+<style>
+  :root{
+    --cell:60px;
+    --cols:8;
+    --gap:6px;
+  }
+  body{
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial;
+    background: linear-gradient(180deg,#0f172a,#071028);
+    color:#e6eef8;
+    display:flex;
+    min-height:100vh;
+    align-items:center;
+    justify-content:center;
+    padding:20px;
+    box-sizing:border-box;
+  }
+  .wrap{
+    width: calc(var(--cols) * var(--cell) + (var(--cols)-1)*var(--gap));
+    text-align:center;
+  }
+  h1{ margin:0 0 10px; font-size:20px; color:#fff; }
+  .hud{ display:flex; justify-content:space-between; margin-bottom:10px; gap:10px; }
+  .panel{ background: rgba(255,255,255,0.03); padding:8px 10px; border-radius:8px; min-width:110px;}
+  .board{
+    display:grid;
+    grid-template-columns: repeat(var(--cols), var(--cell));
+    gap: var(--gap);
+    background: rgba(255,255,255,0.03);
+    padding: var(--gap);
+    border-radius:10px;
+    box-shadow: 0 6px 30px rgba(2,6,23,0.7), inset 0 1px 0 rgba(255,255,255,0.02);
+  }
+  .tile{
+    width:var(--cell);
+    height:var(--cell);
+    border-radius:10px;
+    display:flex;align-items:center;justify-content:center;
+    font-weight:700;
+    font-size:22px;
+    color:#082226;
+    user-select:none;
+    cursor:pointer;
+    transition: transform 180ms ease, opacity 200ms ease, box-shadow 160ms;
+    box-shadow: 0 6px 12px rgba(2,6,23,0.4);
+  }
+  .tile:active{ transform: scale(0.95); }
+  .tile.selected{ outline:4px solid rgba(255,255,255,0.12); transform: scale(1.06); }
+  .color-0{ background: #ff7b7b; }
+  .color-1{ background: #ffd37b; }
+  .color-2{ background: #7bd1ff; color:#00303f; }
+  .color-3{ background: #7bff9a; }
+  .color-4{ background: #d57bff; color:#18002b; }
+
+  .hidden{ opacity:0; transform:scale(0.4); pointer-events:none; }
+  .controls{ margin-top:10px; display:flex; gap:8px; justify-content:center;}
+  button{ background:#0b1220; color:#dbeafe; padding:8px 12px; border-radius:8px; border:1px solid rgba(255,255,255,0.04); cursor:pointer;}
+  small{ color:#99b3d6; display:block; margin-top:6px; }
+  .footer{ margin-top:12px; color:#9fb0d1; font-size:13px; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Match-3 Demo — Swap adjacent tiles</h1>
+    <div class="hud">
+      <div class="panel">Score: <span id="score">0</span></div>
+      <div class="panel">Moves: <span id="moves">0</span></div>
+      <div class="panel">Level: <span id="level">1</span></div>
+    </div>
+
+    <div id="board" class="board" aria-label="Game board"></div>
+
+    <div class="controls">
+      <button id="shuffle">Shuffle</button>
+      <button id="reset">Reset</button>
+      <button id="hint">Hint</button>
+    </div>
+    <small>Tiles: click to select, then click adjacent tile to swap. Match 3+ in a row/column to score.</small>
+
+    <div class="footer">Tip: Try to create cascades — matches drop and refill automatically.</div>
+  </div>
+
+<script>
+/*
+ Simple Match-3 game (educational).
+ Grid: 8x8, 5 tile colors.
+ Mechanics:
+  - Click a tile to select. Click adjacent tile to swap.
+  - If swap creates a match (3+ in row/col), remove matched tiles.
+  - Apply gravity: tiles above fall down, refill from top.
+  - Score increments by number of removed tiles * 10.
+  - If swap doesn't create a match, it is reverted.
+*/
+(function(){
+  const cols = 8, rows = 8;
+  const colors = 5; // 0..4
+  const boardEl = document.getElementById('board');
+  const scoreEl = document.getElementById('score');
+  const movesEl = document.getElementById('moves');
+  const levelEl = document.getElementById('level');
+  const shuffleBtn = document.getElementById('shuffle');
+  const resetBtn = document.getElementById('reset');
+  const hintBtn = document.getElementById('hint');
+
+  let board = []; // 2D array [row][col] with color index or null
+  let tilesEls = []; // DOM elements
+  let selected = null;
+  let score = 0, moves = 0, level = 1;
+  let animating = false;
+
+  // Utilities
+  function idx(r,c){ return r*cols + c; }
+  function inBounds(r,c){ return r>=0 && r<rows && c>=0 && c<cols; }
+  function randColor(){ return Math.floor(Math.random()*colors); }
+
+  // Create initial board ensuring no immediate matches
+  function initBoard(){
+    board = Array.from({length:rows}, ()=> Array(cols).fill(null));
+    // fill with random then remove initial matches by reassigning
+    for(let r=0;r<rows;r++){
+      for(let c=0;c<cols;c++){
+        let attempts=0;
+        do {
+          board[r][c] = randColor();
+          attempts++;
+          // avoid creating match-of-3 horizontally or vertically at start
+        } while( (c>=2 && board[r][c]===board[r][c-1] && board[r][c]===board[r][c-2]) ||
+                 (r>=2 && board[r][c]===board[r-1][c] && board[r][c]===board[r-2][c]) );
+      }
+    }
+  }
+
+  // Render board DOM
+  function renderBoard(){
+    boardEl.innerHTML = '';
+    tilesEls = [];
+    boardEl.style.setProperty('--cols', cols);
+    for(let r=0;r<rows;r++){
+      for(let c=0;c<cols;c++){
+        const el = document.createElement('div');
+        el.className = `tile color-${board[r][c]}`;
+        el.dataset.r = r; el.dataset.c = c;
+        el.tabIndex = 0;
+        el.addEventListener('click', onTileClick);
+        el.addEventListener('keydown', e=> { if(e.key==='Enter') onTileClick(e); });
+        boardEl.appendChild(el);
+        tilesEls.push(el);
+      }
+    }
+  }
+
+  function updateHUD(){ scoreEl.textContent = score; movesEl.textContent = moves; levelEl.textContent = level; }
+
+  // Click handling
+  function onTileClick(e){
+    if(animating) return;
+    const el = e.currentTarget;
+    const r = +el.dataset.r, c = +el.dataset.c;
+    if(!selected){
+      selectTile(el, r, c);
+    } else {
+      const sr = +selected.dataset.r, sc = +selected.dataset.c;
+      // if same tile - deselect
+      if(sr===r && sc===c){ deselect(); return; }
+      // check adjacency
+      const dr = Math.abs(sr-r), dc = Math.abs(sc-c);
+      if((dr===1 && dc===0) || (dr===0 && dc===1)){
+        // swap attempt
+        swapTiles(sr,sc,r,c,true);
+      } else {
+        // select new
+        deselect();
+        selectTile(el,r,c);
+      }
+    }
+  }
+  function selectTile(el){ el.classList.add('selected'); selected = el; }
+  function deselect(){ if(selected) selected.classList.remove('selected'); selected=null; }
+
+  // Swap logic with optional revert if no match
+  function swapTiles(r1,c1,r2,c2,checkMatch){
+    if(animating) return;
+    animating = true;
+    // swap model
+    const tmp = board[r1][c1]; board[r1][c1]=board[r2][c2]; board[r2][c2]=tmp;
+    // animate swap in DOM
+    const el1 = tilesEls[idx(r1,c1)], el2 = tilesEls[idx(r2,c2)];
+    animateSwap(el1, el2).then(()=>{
+      // check matches
+      const matches = findAllMatches();
+      if(matches.length>0){
+        moves++; deselect(); updateHUD();
+        handleMatchesThenCascade(matches).then(()=> { animating=false; });
+      } else {
+        if(checkMatch){
+          // revert swap
+          const tmp2 = board[r1][c1]; board[r1][c1]=board[r2][c2]; board[r2][c2]=tmp2;
+          animateSwap(el1, el2).then(()=>{ deselect(); animating=false; });
+        } else {
+          deselect(); animating=false;
+        }
+      }
+    });
+  }
+
+  // Simple visual swap using transform
+  function animateSwap(a,b){
+    return new Promise(resolve=>{
+      const aRect = a.getBoundingClientRect(), bRect = b.getBoundingClientRect();
+      const dx = bRect.left - aRect.left, dy = bRect.top - aRect.top;
+      a.style.transition = b.style.transition = 'transform 200ms ease';
+      a.style.transform = `translate(${dx}px, ${dy}px)`;
+      b.style.transform = `translate(${-dx}px, ${-dy}px)`;
+      setTimeout(()=>{ a.style.transition = b.style.transition = ''; a.style.transform=''; b.style.transform=''; resolve(); }, 220);
+    });
+  }
+
+  // Find all matches (returns array of positions arrays)
+  function findAllMatches(){
+    const matches = [];
+    const visited = Array.from({length:rows}, ()=> Array(cols).fill(false));
+    // horizontal
+    for(let r=0;r<rows;r++){
+      let start=0;
+      for(let c=1;c<=cols;c++){
+        if(c<cols && board[r][c]===board[r][start]) continue;
+        const len = c-start;
+        if(len>=3){
+          const group = [];
+          for(let k=start;k<c;k++) { group.push([r,k]); visited[r][k]=true; }
+          matches.push(group);
+        }
+        start=c;
+      }
+    }
+    // vertical
+    for(let c=0;c<cols;c++){
+      let start=0;
+      for(let r=1;r<=rows;r++){
+        if(r<rows && board[r][c]===board[start][c]) continue;
+        const len = r-start;
+        if(len>=3){
+          const group = [];
+          for(let k=start;k<r;k++){ if(!visited[k][c]) { group.push([k,c]); } else { group.push([k,c]); } }
+          matches.push(group);
+        }
+        start=r;
+      }
+    }
+    // Merge duplicates (same cell in multiple matches) by creating unique set per match is fine.
+    return matches;
+  }
+
+  // Handle matches removal, scoring and cascade (repeat until no matches)
+  async function handleMatchesThenCascade(initialMatches){
+    let totalRemoved = 0;
+    let matches = initialMatches;
+    while(matches.length>0){
+      // mark removed
+      const toRemove = new Set();
+      for(const grp of matches){
+        for(const [r,c] of grp){
+          toRemove.add(`${r},${c}`);
+        }
+      }
+      // animate removal
+      for(const key of toRemove){
+        const [r,c] = key.split(',').map(Number);
+        const el = tilesEls[idx(r,c)];
+        el.classList.add('hidden');
+      }
+      await sleep(200);
+      // remove from board (set null)
+      for(const key of toRemove){
+        const [r,c] = key.split(',').map(Number);
+        board[r][c] = null;
+      }
+      const removedCount = toRemove.size;
+      totalRemoved += removedCount;
+      score += removedCount * 10; // scoring rule
+      updateHUD();
+      // collapse columns (gravity)
+      applyGravity();
+      // update DOM colors & elements
+      await refreshTilesDOM();
+      // refill
+      refillBoard();
+      await refreshTilesDOM();
+      // find new matches (cascade)
+      matches = findAllMatches();
+      await sleep(120);
+    }
+    // small delay before allowing next input
+    await sleep(120);
+    animating = false;
+    return totalRemoved;
+  }
+
+  function applyGravity(){
+    for(let c=0;c<cols;c++){
+      let write = rows-1;
+      for(let r=rows-1;r>=0;r--){
+        if(board[r][c] !== null){
+          board[write][c] = board[r][c];
+          if(write!==r) board[r][c]=null;
+          write--;
+        }
+      }
+      // write positions above become null (already if any)
+      for(let r=write;r>=0;r--) board[r][c] = null;
+    }
+  }
+
+  // refill nulls with new random colors
+  function refillBoard(){
+    for(let r=0;r<rows;r++){
+      for(let c=0;c<cols;c++){
+        if(board[r][c]===null) board[r][c] = randColor();
+      }
+    }
+  }
+
+  // Recreate DOM tiles' classes/colors to match board state
+  function refreshTilesDOM(){
+    return new Promise(resolve=>{
+      for(let r=0;r<rows;r++){
+        for(let c=0;c<cols;c++){
+          const el = tilesEls[idx(r,c)];
+          if(board[r][c]===null){
+            el.className = 'tile hidden';
+            el.dataset.r = r; el.dataset.c = c;
+          } else {
+            el.className = `tile color-${board[r][c]}`;
+            el.dataset.r = r; el.dataset.c = c;
+          }
+        }
+      }
+      // small timeout to allow CSS transitions
+      setTimeout(resolve, 160);
+    });
+  }
+
+  function sleep(ms){ return new Promise(res=>setTimeout(res, ms)); }
+
+  // Utility: find a simple hint (first possible swap that creates a match)
+  function findHint(){
+    // try swaps of adjacent cells and test for matches
+    for(let r=0;r<rows;r++){
+      for(let c=0;c<cols;c++){
+        const dirs = [[1,0],[0,1]];
+        for(const [dr,dc] of dirs){
+          const r2 = r+dr, c2 = c+dc;
+          if(!inBounds(r2,c2)) continue;
+          // swap in model
+          [board[r][c], board[r2][c2]] = [board[r2][c2], board[r][c]];
+          const matches = findAllMatches();
+          // revert
+          [board[r][c], board[r2][c2]] = [board[r2][c2], board[r][c]];
+          if(matches.length>0) return [[r,c],[r2,c2]];
+        }
+      }
+    }
+    return null;
+  }
+
+  // Shuffle board completely (randomize)
+  function shuffleBoard(){
+    // flatten and shuffle
+    const arr = [];
+    for(let r=0;r<rows;r++) for(let c=0;c<cols;c++) arr.push(board[r][c] ?? randColor());
+    // Fisher-Yates
+    for(let i=arr.length-1;i>0;i--){
+      const j = Math.floor(Math.random()*(i+1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    // write back
+    for(let r=0;r<rows;r++) for(let c=0;c<cols;c++) board[r][c] = arr[r*cols+c];
+  }
+
+  // Public controls
+  shuffleBtn.addEventListener('click', ()=>{
+    if(animating) return;
+    shuffleBoard();
+    refreshTilesDOM();
+  });
+  resetBtn.addEventListener('click', ()=>{
+    if(animating) return;
+    score = 0; moves = 0; level = 1;
+    initBoard(); renderBoard(); updateHUD();
+  });
+  hintBtn.addEventListener('click', ()=>{
+    if(animating) return;
+    const h = findHint();
+    if(h){
+      // flash the two tiles
+      const [a,b]=h;
+      const elA = tilesEls[idx(a[0],a[1])], elB = tilesEls[idx(b[0],b[1])];
+      elA.classList.add('selected'); elB.classList.add('selected');
+      setTimeout(()=>{ elA.classList.remove('selected'); elB.classList.remove('selected'); }, 800);
+    } else {
+      // no hint found
+      alert('Koi valid move nahi mila. Try Shuffle!');
+    }
+  });
+
+  // start game
+  initBoard();
+  renderBoard();
+  updateHUD();
+
+})();
+</script>
+</body>
+</html>
